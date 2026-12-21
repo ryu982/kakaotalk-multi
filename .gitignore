@@ -1,0 +1,9 @@
+# Local installer & release build outputs (published via GitHub Releases)
+dist/KakaoTalkMultiSetup.exe
+dist/update.json
+dist/SHA256SUMS.txt
+
+# Submarine patch temporary leftovers
+*.old
+*.old.*
+*.new

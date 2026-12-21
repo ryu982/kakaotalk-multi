@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "릴리스 버전 (예: 1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $v = "${{ inputs.version }}".TrimStart("v")
+          } else {
+            $v = "${{ github.ref_name }}".TrimStart("v")
+          }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid semantic version: $v"
+          }
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+          echo "tag=v$v" >> $env:GITHUB_OUTPUT
+
+      - name: Run tests
+        shell: pwsh
+        run: go test -v ./...
+
+      - name: Build executable and installer
+        shell: pwsh
+        run: .\scripts\build.ps1 -Version "${{ steps.ver.outputs.version }}" -Repo "${{ github.repository }}"
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.ver.outputs.tag }}"
+          $ver = "${{ steps.ver.outputs.version }}"
+          $notes = @"
+          ## 카카오톡 멀티 실행 $tag
+
+          ### 다운로드
+          - **설치파일 (권장)**: ``KakaoTalkMultiSetup.exe`` — 설치 후 바탕화면/시작 메뉴 바로가기 생성 및 잠수함 자동 업데이트 지원
+          - **단독 실행파일 (무설치)**: ``KakaoTalkMulti.exe``
+
+          ### 주요 기능
+          - 전용 실행 아이콘 및 Windows 앱 메타데이터 적용
+          - 백그라운드 잠수함 패치(자동 업데이트): 실행 시 최신 버전을 조용히 확인하고 SHA-256 무결성 검증 후 자동 교체
+          - Windows 설치 마법사(Inno Setup, 관리자 권한 불필요) 지원
+          "@
+
+          $exists = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag `
+              dist/KakaoTalkMultiSetup.exe `
+              dist/KakaoTalkMulti.exe `
+              dist/update.json `
+              dist/SHA256SUMS.txt `
+              --clobber
+          } else {
+            gh release create $tag `
+              dist/KakaoTalkMultiSetup.exe `
+              dist/KakaoTalkMulti.exe `
+              dist/update.json `
+              dist/SHA256SUMS.txt `
+              --title "카카오톡 멀티 실행 $tag" `
+              --notes $notes
+          }

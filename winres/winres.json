@@ -1,0 +1,66 @@
+{
+  "RT_GROUP_ICON": {
+    "APP": {
+      "0000": "../assets/icon.ico"
+    }
+  },
+  "RT_MANIFEST": {
+    "#1": {
+      "0409": {
+        "identity": {
+          "name": "KakaoTalkMulti",
+          "version": "1.0.0.0"
+        },
+        "description": "카카오톡 멀티 실행 런처",
+        "minimum-os": "win10",
+        "execution-level": "as invoker",
+        "ui-access": false,
+        "auto-elevate": false,
+        "dpi-awareness": "system",
+        "disable-theming": false,
+        "disable-window-filtering": false,
+        "high-resolution-scrolling-aware": false,
+        "ultra-high-resolution-scrolling-aware": false,
+        "long-path-aware": true,
+        "printer-driver-isolation": false,
+        "gdi-scaling": false,
+        "segment-heap": false,
+        "use-common-controls-v6": true
+      }
+    }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0000": {
+        "fixed": {
+          "file_version": "1.0.0.0",
+          "product_version": "1.0.0.0"
+        },
+        "info": {
+          "0412": {
+            "Comments": "Windows용 카카오톡 PC판 멀티 실행 런처",
+            "CompanyName": "ryu982",
+            "FileDescription": "카카오톡 멀티 실행",
+            "FileVersion": "1.0.0",
+            "InternalName": "KakaoTalkMulti",
+            "LegalCopyright": "Copyright (c) ryu982",
+            "OriginalFilename": "KakaoTalkMulti.exe",
+            "ProductName": "카카오톡 멀티 실행",
+            "ProductVersion": "1.0.0"
+          },
+          "0409": {
+            "Comments": "KakaoTalk PC multi-instance launcher for Windows",
+            "CompanyName": "ryu982",
+            "FileDescription": "KakaoTalk Multi Launcher",
+            "FileVersion": "1.0.0",
+            "InternalName": "KakaoTalkMulti",
+            "LegalCopyright": "Copyright (c) ryu982",
+            "OriginalFilename": "KakaoTalkMulti.exe",
+            "ProductName": "KakaoTalkMulti",
+            "ProductVersion": "1.0.0"
+          }
+        }
+      }
+    }
+  }
+}

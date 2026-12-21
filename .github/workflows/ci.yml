@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        shell: pwsh
+        run: go test -v ./...
+
+      - name: Build binary and installer
+        shell: pwsh
+        run: .\scripts\build.ps1 -Version 0.0.1
+
+      - name: Verify artifacts
+        shell: pwsh
+        run: |
+          Test-Path dist/KakaoTalkMulti.exe
+          Test-Path dist/KakaoTalkMultiSetup.exe
+          Test-Path dist/update.json
+          Test-Path dist/SHA256SUMS.txt
+          Get-Content dist/update.json
