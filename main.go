@@ -10,6 +10,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -65,7 +66,7 @@ const (
 )
 
 func main() {
-	var list, elevated bool
+	var list, elevated, showVersion, noUpdate, forceUpdate, updateOnly, postUpdate bool
 	var exeArg string
 	for _, a := range os.Args[1:] {
 		switch strings.ToLower(strings.TrimLeft(a, "/-")) {
@@ -73,14 +74,48 @@ func main() {
 			list = true
 		case "elevated":
 			elevated = true
+		case "version":
+			showVersion = true
+		case "no-update":
+			noUpdate = true
+		case "update", "check-update":
+			forceUpdate = true
+		case "update-only":
+			updateOnly = true
+			forceUpdate = true
+		case "post-update":
+			postUpdate = true
 		default:
 			exeArg = a
 		}
 	}
+	if v := strings.TrimSpace(os.Getenv(envNoUpdate)); v == "1" || strings.EqualFold(v, "true") {
+		noUpdate = true
+	}
+
+	selfPath, _ := os.Executable()
 
 	openLog()
 	defer closeLog()
-	logf("시작: %q (관리자 권한 %v)", os.Args, windows.GetCurrentProcessToken().IsElevated())
+	logf("시작: v%s %q (관리자 권한 %v)", appVersion, os.Args, windows.GetCurrentProcessToken().IsElevated())
+
+	// 이전 잠수함 패치에서 남은 .old / .new 잔여 파일을 조용히 정리한다.
+	cleanupOldBinaries(selfPath)
+
+	if showVersion {
+		messageBox(fmt.Sprintf("%s v%s", appTitle, appVersion), windows.MB_OK|windows.MB_ICONINFORMATION)
+		return
+	}
+
+	if updateOnly {
+		ctx, cancel := context.WithTimeout(context.Background(), updateCheckTimeout+updateDownloadTimeout)
+		defer cancel()
+		res := <-startSubmarineUpdate(ctx, selfPath, true)
+		if res.Err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 
 	pids, err := kakaoPIDs()
 	if err != nil {
@@ -111,11 +146,21 @@ func main() {
 				fail("실행 중인 카카오톡에 접근할 수 없습니다.", err)
 			}
 			logf("관리자 권한으로 다시 실행")
-			if err := relaunchElevated(); err != nil {
+			if err := relaunchElevated(selfPath); err != nil {
 				fail("실행 중인 카카오톡이 관리자 권한으로 켜져 있어 관리자 권한이 필요합니다.", err)
 			}
 			return
 		}
+	}
+
+	// 카카오톡 실행을 지연시키지 않도록 잠수함 패치는 백그라운드에서 병렬 진행한다.
+	var updateCtx context.Context
+	var cancelUpdate context.CancelFunc
+	var updateCh <-chan updateResult
+	if !noUpdate {
+		updateCtx, cancelUpdate = context.WithTimeout(context.Background(), updateCheckTimeout+updateDownloadTimeout)
+		defer cancelUpdate()
+		updateCh = startSubmarineUpdate(updateCtx, selfPath, forceUpdate)
 	}
 
 	proc, err := start(exe)
@@ -124,11 +169,13 @@ func main() {
 		fail("카카오톡을 실행하지 못했습니다.\n"+exe, err)
 	}
 	if proc == 0 || len(pids) == 0 {
+		waitSubmarineUpdate(updateCh)
 		return // 첫 번째 카카오톡이면 확인할 것이 없다.
 	}
 	defer windows.CloseHandle(proc)
 
 	if waitStartup(proc) {
+		waitSubmarineUpdate(updateCh)
 		return
 	}
 	var code uint32
@@ -138,8 +185,28 @@ func main() {
 	after, err := kakaoPIDs()
 	logf("새 카카오톡이 바로 종료됨: 종료 코드 %d, 이후 카카오톡 %d개(전 %d개)", code, len(after), len(pids))
 	if err == nil && len(after) > len(pids) {
+		waitSubmarineUpdate(updateCh)
 		return
 	}
+
+	// 카카오톡 업데이트로 실패했을 때 새 패치가 있으면 즉시 적용해 1회 자동 재시도한다.
+	if !noUpdate && !postUpdate {
+		res := waitSubmarineUpdate(updateCh)
+		if !res.Checked {
+			retryCtx, retryCancel := context.WithTimeout(context.Background(), updateCheckTimeout+updateDownloadTimeout)
+			res = <-startSubmarineUpdate(retryCtx, selfPath, true)
+			retryCancel()
+		}
+		if res.Updated {
+			logf("잠수함 패치 적용(v%s → v%s): 새 버전으로 자동 재실행", appVersion, res.NewVersion)
+			if err := relaunchUpdated(selfPath, exeArg, elevated); err == nil {
+				return
+			} else {
+				logf("새 버전 자동 재실행 실패: %v", err)
+			}
+		}
+	}
+
 	msg := "새 카카오톡이 바로 종료되었습니다.\n"
 	if released == 0 {
 		msg += "실행 중인 카카오톡에서 중복 실행 방지 객체를 찾지 못했습니다.\n"
@@ -148,6 +215,13 @@ func main() {
 	if ask(msg) {
 		writeDiagnostics(pids)
 	}
+}
+
+func waitSubmarineUpdate(ch <-chan updateResult) updateResult {
+	if ch == nil {
+		return updateResult{}
+	}
+	return <-ch
 }
 
 var logFile *os.File
@@ -459,13 +533,15 @@ func start(exe string) (windows.Handle, error) {
 	return pi.Process, nil
 }
 
-func relaunchElevated() error {
-	self, err := os.Executable()
-	if err != nil {
-		return err
+func relaunchElevated(selfPath string) error {
+	if selfPath == "" {
+		var err error
+		if selfPath, err = os.Executable(); err != nil {
+			return err
+		}
 	}
 	verb, _ := windows.UTF16PtrFromString("runas")
-	file, err := windows.UTF16PtrFromString(self)
+	file, err := windows.UTF16PtrFromString(selfPath)
 	if err != nil {
 		return err
 	}
@@ -476,12 +552,32 @@ func relaunchElevated() error {
 	return windows.ShellExecute(0, verb, file, args, nil, windows.SW_SHOWNORMAL)
 }
 
+func relaunchUpdated(selfPath, exeArg string, elevated bool) error {
+	file, err := windows.UTF16PtrFromString(selfPath)
+	if err != nil {
+		return err
+	}
+	var argv []string
+	if exeArg != "" {
+		argv = append(argv, exeArg)
+	}
+	if elevated {
+		argv = append(argv, "/elevated")
+	}
+	argv = append(argv, "/post-update", "/no-update")
+	args, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(argv))
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, nil, file, args, nil, windows.SW_SHOWNORMAL)
+}
+
 // writeDiagnostics는 카카오톡이 쥔 이름 붙은 객체(동기화 객체·공유 메모리·파일·파이프) 목록과
 // 최근 실행 기록을 파일로 남기고 연다. 파일·파이프는 잠금 파일이나 로컬 서버 방식을 찾기 위해 넣는다.
 func writeDiagnostics(pids []uint32) {
 	var b strings.Builder
 	b.WriteString("\xef\xbb\xbf") // 메모장이 UTF-8로 읽도록 BOM을 붙인다.
-	fmt.Fprintf(&b, "%s 진단 (%s)\r\n찾는 이름: %s\r\n", appTitle, time.Now().Format("2006-01-02 15:04:05"), lockGUID)
+	fmt.Fprintf(&b, "%s v%s 진단 (%s)\r\n찾는 이름: %s\r\n", appTitle, appVersion, time.Now().Format("2006-01-02 15:04:05"), lockGUID)
 	if len(pids) == 0 {
 		b.WriteString("\r\n실행 중인 카카오톡이 없습니다.\r\n")
 	}
